@@ -98,3 +98,40 @@ def test_compiled_matches_python():
         state = (np.zeros(40), np.zeros(40), np.zeros(2))
         run(state, forc, volc, volc, rlamda, efficacy, *udm._kernel, o)
     np.testing.assert_array_equal(*out)
+
+
+PDO = np.tile(np.linspace(-1, 1, 12), (30, 1))
+
+
+@pytest.mark.parametrize(
+    "pamset",
+    [
+        *PAMSETS,
+        {"pdo_index_data": PDO, "delta_lambda_pdo": 0.2, "pdo_efficacy_scale": 0.1},
+    ],
+)
+def test_numpy_path_matches_kernel(pamset):
+    forc, volc, w_aero = _forcing(30)
+    udm = {u: UpwellingDiffusionModel({**pamset, "use_numba": u}) for u in (1, 0)}
+    for i in range(15):
+        res = [
+            udm[u].energy_budget([*forc[i], volc[i], volc[i]], w_aero[i], i)
+            for u in (1, 0)
+        ]
+        assert res[0].keys() == res[1].keys()
+        for key in res[0]:
+            np.testing.assert_array_equal(res[0][key], res[1][key])
+    res = [
+        udm[u].run_years(forc[15:], volc[15:], volc[15:], w_aero[15:], 15)
+        for u in (1, 0)
+    ]
+    assert res[0].keys() == res[1].keys()
+    for key in res[0]:
+        np.testing.assert_array_equal(res[0][key], res[1][key])
+    np.testing.assert_array_equal(udm[1].tn, udm[0].tn)
+
+
+def test_use_numba_option():
+    assert UpwellingDiffusionModel().use_numba == _udm_kernel.NUMBA_DEFAULT
+    assert UpwellingDiffusionModel({"use_numba": False}).use_numba is False
+    assert UpwellingDiffusionModel({"use_numba": True}).use_numba is True

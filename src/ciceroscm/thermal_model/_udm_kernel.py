@@ -5,14 +5,20 @@ Compiled year loop of the upwelling-diffusion energy budget
 same floating-point operations in the same order as the original numpy
 implementation, including LAPACK's tridiagonal elimination and numpy's
 pairwise summation, so results are bit-identical. It is compiled with
-numba when available and otherwise runs as plain Python.
+numba when available. Uncompiled it is much slower than the numpy
+implementation, so ``NUMBA_DEFAULT`` (whether the model uses this kernel by
+default) is true only when numba is installed and compilation is enabled.
 """
 
 import numpy as np
 
 try:
+    from numba import config as _numba_config
     from numba import njit
+
+    NUMBA_DEFAULT = not getattr(_numba_config, "DISABLE_JIT", False)
 except ImportError:  # pragma: no cover
+    NUMBA_DEFAULT = False
 
     def njit(*args, **kwargs):  # pylint: disable=unused-argument
         """Run undecorated when numba is not installed."""

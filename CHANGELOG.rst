@@ -22,6 +22,7 @@ The changes listed in this file are categorised as follows:
 
 ### Added
 - ``UpwellingDiffusionModel.run_years`` steps the thermal model through several years in one call, about 25 times faster than calling ``energy_budget`` before this change.
+- ``use_numba`` option (run config or thermal-model parameters): ``False`` runs the previous numpy energy budget, bit-identical to the kernel and as fast as before this change. It is also used automatically when numba is not installed.
 
 
 [Version 2.1.3]

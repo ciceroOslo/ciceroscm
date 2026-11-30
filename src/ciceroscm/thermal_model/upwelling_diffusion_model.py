@@ -9,7 +9,7 @@ from scipy.linalg.lapack import get_lapack_funcs
 
 # TODO Go over and move additional constants to ciceroscm/constants.py
 from ..constants import DAY_YEAR, SEC_DAY, WATER_DENSITY, WATER_HEAT_CAPACITY
-from ._udm_kernel import OUT_KEYS, run_years
+from ._udm_kernel import NUMBA_DEFAULT, OUT_KEYS, run_years
 from .abstract_thermal_model import AbstractThermalModel
 
 LOGGER = logging.getLogger(__name__)
@@ -180,8 +180,15 @@ class UpwellingDiffusionModel(
         Parameters
         ----------
         params : dict
-              Physical parameters to define the instance
+              Physical parameters to define the instance. May also hold
+              ``use_numba``: True steps the ocean with the numba kernel,
+              False with the numpy implementation. Both give bit-identical
+              results; the default is the kernel when numba is installed.
         """
+        use_numba = None if params is None else params.get("use_numba")
+        self.use_numba = NUMBA_DEFAULT if use_numba is None else bool(use_numba)
+        if params is not None:
+            params = {k: v for k, v in params.items() if k != "use_numba"}
         super().__init__(params)
         self.pamset = check_pamset(self.pamset)
 
@@ -577,6 +584,8 @@ class UpwellingDiffusionModel(
             Ocean heat content change down to 700 m OHC700,
             Ocean heat content change total OHCTOT
         """
+        if not self.use_numba:
+            return self._energy_budget_numpy(forc_list, w_aero, year_index)
         forc_nh, forc_sh, fn_volc, fs_volc = forc_list
         res = self.run_years(
             np.array([[forc_nh, forc_sh]], dtype=float),
@@ -588,6 +597,208 @@ class UpwellingDiffusionModel(
         res = {key: value[0] for key, value in res.items()}
         res["tn"], res["ts"] = self.tn, self.ts
         return res
+
+    def _energy_budget_numpy(  # pylint: disable=too-many-locals, too-many-statements
+        self, forc_list, w_aero=0, year_index=0
+    ):
+        """
+        ``energy_budget`` in numpy, used when ``use_numba`` is False
+
+        Bit-identical to the kernel. Without numba the kernel runs
+        uncompiled and is several times slower than this.
+        """
+        forc_nh, forc_sh, fn_volc, fs_volc = forc_list
+        # --- At the start of the year, store the initial temperature profiles ---
+        tn_start = self.tn.copy()
+        ts_start = self.ts.copy()
+        temp1n = 0.0
+        temp1s = 0.0
+
+        tempn = 0.0
+        temps = 0.0
+        tempn_air = 0.0
+        temps_air = 0.0
+        tempn_sea = 0.0
+        temps_sea = 0.0
+        lm = self.pamset["lm"]
+        templ = np.zeros(lm)
+
+        dtyear = 1.0 / self.pamset["ldtime"]
+        dn = np.zeros(lm)
+        ds = np.zeros(lm)
+
+        update_annual = not (
+            self.pdo_index_data is not None
+            and (
+                self.pamset["delta_lambda_pdo"] != 0.0
+                or self.pamset["pdo_efficacy_scale"] != 0.0
+            )
+        )
+        rlambda_eff_mean = 0
+        if update_annual:
+            self.set_feedback_gregory(
+                w_aero
+            )  # Ensure feedback is set for the first year if pattern-mediated feedback is active
+            rlambda_eff_mean = self.pamset["rlamda"]
+        for im in range(self.pamset["ldtime"]):
+            volc_idx = im % len(fn_volc)
+            if not update_annual:
+                # Update the feedback at the start of the year if it's tied to the PDO index.
+                self.pdo_index = self.pdo_index_data[year_index, im]
+                self.set_feedback_gregory(
+                    w_aero
+                )  # Update feedback based on new PDO index
+                rlambda_eff_mean += (
+                    self.pamset["rlamda"] / self.pamset["ldtime"]
+                )  # Accumulate for intra-annual mean
+            if self.pamset["threstemp"] != 0:  # pylint: disable=compare-to-zero
+                self.setup_ebud2(temp1n, temp1s)
+
+            dqn = (
+                (im + 1) * forc_nh * dtyear
+                + (1 - (im + 1) * dtyear) * self.prev_values["fn"]
+                + fn_volc[volc_idx]
+            )
+            dqs = (
+                (im + 1) * forc_sh * dtyear
+                + (1 - (im + 1) * dtyear) * self.prev_values["fs"]
+                + fs_volc[volc_idx]
+            )
+            dn[0] = (
+                self.varrying["dtrm1n"] * self.tn[0]
+                + self.varrying["dtrm2n"] * self.ts[0]
+                + self.varrying["dtrm3n"] * dqn
+                + self.varrying["dtrm4n"] * dqs
+            )
+            ds[0] = (
+                self.varrying["dtrm1s"] * self.ts[0]
+                + self.varrying["dtrm2s"] * self.tn[0]
+                + self.varrying["dtrm3s"] * dqs
+                + self.varrying["dtrm4s"] * dqn
+            )
+            dn[1 : lm - 1] = self.tn[1 : lm - 1] + self._eb_deep_fac_n * (
+                self.ts[1 : lm - 1] - self.tn[1 : lm - 1]
+            )
+            ds[1 : lm - 1] = self.ts[1 : lm - 1] + self._eb_deep_fac_s * (
+                self.tn[1 : lm - 1] - self.ts[1 : lm - 1]
+            )
+
+            dn[lm - 1] = (
+                self.varrying["dtmnl1"] * self.tn[lm - 1]
+                + self.varrying["dtmnl2"] * self.tn[0]
+                + self.varrying["dtmnl3"] * self.ts[lm - 1]
+            )
+            ds[lm - 1] = (
+                self.varrying["dtmsl1"] * self.ts[lm - 1]
+                + self.varrying["dtmsl2"] * self.ts[0]
+                + self.varrying["dtmsl3"] * self.tn[lm - 1]
+            )
+
+            # Where are these being initialised? Ok, I think
+            self.tn = _band(
+                self.varrying["acoeffn"],
+                self.varrying["bcoeffn"],
+                self.varrying["ccoeffn"],
+                dn,
+            )
+            # Replace _band with _solve_tridiagonal
+            self.ts = _band(
+                self.varrying["acoeffs"],
+                self.varrying["bcoeffs"],
+                self.varrying["ccoeffs"],
+                ds,
+            )
+            # print("self.aceoffn: %s self.varrying["bcoeffn"]: %s self.ccoeffn %s"%(self.varrying["acoeffn"], self.varrying["bcoeffn"], self.varrying["ccoeffn"]))
+            # print("self.aceoffs: %s self.bcoeffs: %s self.ccoeffs %s"%(self.varrying["acoeffs"], self.bcoeffs, self.ccoeffs))
+            temp1n = self.tn[0]
+            temp1s = self.ts[0]
+            # print("temp1n: %.5e temp1s %.5e"%(temp1n, temp1s))
+            templ = (
+                templ + 0.5 * (self.tn + self.ts) / self.pamset["ldtime"]  # 12.0
+            )  # used to be 12, now ldtime
+
+            tempan = (
+                dqn
+                + self.pamset["foan"] * self.pamset["rlamdo"] * temp1n
+                + self.pamset["ebbeta"]
+                * (dqs + self.pamset["foas"] * self.pamset["rlamdo"] * temp1s)
+                / self.pamset["fsx"]
+            )
+            tempan = tempan / (
+                self.pamset["fnx"] - self.pamset["ebbeta"] ** 2 / self.pamset["fsx"]
+            )
+            tempas = (
+                dqs
+                + self.pamset["foas"] * self.pamset["rlamdo"] * temp1s
+                + self.pamset["ebbeta"]
+                * (dqn + self.pamset["foan"] * self.pamset["rlamdo"] * temp1n)
+                / self.pamset["fnx"]
+            )
+            tempas = tempas / (
+                self.pamset["fsx"] - self.pamset["ebbeta"] ** 2 / self.pamset["fnx"]
+            )
+            tmpn = self.pamset["foan"] * temp1n + (1.0 - self.pamset["foan"]) * tempan
+            tmps = self.pamset["foas"] * temp1s + (1.0 - self.pamset["foas"]) * tempas
+
+            # x1=1638.+float(years_since_start)+float(im-1)/12.
+
+            tempn = tempn + tmpn / self.pamset["ldtime"]  # Previously 12.0
+            temps = temps + tmps / self.pamset["ldtime"]  # Previously 12.0
+
+            tempn_air = tempn_air + tempan / self.pamset["ldtime"]  # Previously 12.0
+            temps_air = temps_air + tempas / self.pamset["ldtime"]  # Previously12.0
+
+            tempn_sea = tempn_sea + temp1n / self.pamset["ldtime"]  # Previously 12.0
+            temps_sea = temps_sea + temp1s / self.pamset["ldtime"]  # Previously 12
+
+        dtemp = (tempn + temps) / 2.0  # Global temp chg)
+
+        # Updating previous values for next year
+        self.prev_values["fn"] = forc_nh
+        self.prev_values["fs"] = forc_sh
+        self.prev_values["dtemp"] = dtemp
+
+        # Getting Ocean temperature:
+        ocean_res = self.ocean_temperature()
+
+        # Getting anomalous radiation
+        anomalous_radiation = self._calculate_anomalous_radiation(tn_start, ts_start)
+
+        ribn = (
+            forc_nh
+            + np.mean(fn_volc)
+            - self.pamset["rlamda"] * tempn
+            - anomalous_radiation
+        )
+        ribs = (
+            forc_sh
+            + np.mean(fs_volc)
+            - self.pamset["rlamda"] * temps
+            - anomalous_radiation
+        )
+
+        # Returning results_dict
+        return {
+            "dtemp": dtemp,
+            "dtempnh": tempn,
+            "dtempsh": temps,
+            "tn": self.tn,
+            "ts": self.ts,
+            "dtemp_air": (tempn_air + temps_air) / 2.0,
+            "dtempnh_air": tempn_air,
+            "dtempsh_air": temps_air,
+            "dtemp_sea": (tempn_sea + temps_sea) / 2.0,
+            "dtempnh_sea": tempn_sea,
+            "dtempsh_sea": temps_sea,
+            "RIBN": ribn,
+            "RIBS": ribs,
+            "RIB": (ribn + ribs) / 2.0,
+            "OHC700": ocean_res["OHC700"],
+            "OHCTOT": ocean_res["OHCTOT"],
+            "anomalous_radiation": anomalous_radiation,
+            "dynamic_lambda": rlambda_eff_mean,
+            "pdo_index": self.pdo_index,
+        }
 
     def _feedback_steps(self, w_aero, year_index):
         """
@@ -669,8 +880,9 @@ class UpwellingDiffusionModel(
         """
         Energy budget for several consecutive years
 
-        Equivalent to calling ``energy_budget`` once per year, but the
-        ocean is stepped by one call to the compiled kernel.
+        Equivalent to calling ``energy_budget`` once per year, but with
+        ``use_numba`` the ocean is stepped by one call to the compiled
+        kernel.
 
         Parameters
         ----------
@@ -693,6 +905,20 @@ class UpwellingDiffusionModel(
         """
         nyears = len(forc)
         w_aero = np.zeros(nyears) if w_aero is None else w_aero
+        if not self.use_numba:
+            res = [
+                self._energy_budget_numpy(
+                    [forc[i, 0], forc[i, 1], fn_volc[i], fs_volc[i]],
+                    w_aero[i],
+                    year_index + i,
+                )
+                for i in range(nyears)
+            ]
+            return {
+                key: np.array([r[key] for r in res])
+                for key in res[0]
+                if key not in ("tn", "ts")
+            }
         rlamda = np.empty((nyears, self.pamset["ldtime"]))
         efficacy = np.empty_like(rlamda)
         dynamic_lambda, pdo_index = np.empty(nyears), np.empty(nyears)
