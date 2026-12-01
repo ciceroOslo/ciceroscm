@@ -22,6 +22,14 @@ The changes listed in this file are categorised as follows:
 - Input handler ignored volcanic input which was not given as separate files / data sets per hemisphere
 - Fix heat uptake definition to multiply by the whole Earth area, rather than just the ocean area.
 
+### Changed
+
+- The upwelling-diffusion energy budget runs in a numba-compiled kernel, about 13 times faster per year with bit-identical results. ``numba`` is a new dependency.
+
+### Added
+
+- ``UpwellingDiffusionModel.run_years`` steps the thermal model through several years in one call, about 25 times faster than calling ``energy_budget`` before this change.
+- ``use_numba`` option (run config or thermal-model parameters): ``False`` runs the previous numpy energy budget, bit-identical to the kernel and as fast as before this change. It is also used automatically when numba is not installed.
 
 
 [Version 2.1.3]

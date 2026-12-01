@@ -101,6 +101,7 @@ class CICEROSCM:
                 "carbon_cycle_model": "default",
                 "thermal_model": "default",
                 "pdo_index_data": None,
+                "use_numba": None,
             },
         )
         if self.cfg.get("pdo_index_data") is not None:
@@ -285,6 +286,8 @@ class CICEROSCM:
                 **(pamset_udm or {}),
                 "pdo_index_data": self.cfg["pdo_index_data"],
             }
+        if self.cfg.get("use_numba") is not None:
+            pamset_udm = {**(pamset_udm or {}), "use_numba": self.cfg["use_numba"]}
         udm = self.thermal_model_class(pamset_udm)
 
         # Pattern-mediated feedback: each thermal model owns the
