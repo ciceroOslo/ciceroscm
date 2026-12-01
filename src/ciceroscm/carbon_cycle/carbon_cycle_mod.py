@@ -546,11 +546,11 @@ class CarbonCycleModel(AbstractCarbonCycleModel):
                     )
                 )
                 # Decay from previous primary production
-                sumf = np.einsum(
+                sumf = float(np.einsum(
                     "i,i->",
                     self.co2_hold["dfnpp"][1:it],
                     np.flip(self.r_functions[1, : it - 1]),
-                )
+                ))
             # Total biospheric sink:
             ffer = self.co2_hold["dfnpp"][it] - dt * sumf
 
