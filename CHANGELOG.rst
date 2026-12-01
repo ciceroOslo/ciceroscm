@@ -17,10 +17,17 @@ The changes listed in this file are categorised as follows:
 [Unreleased]
 ---------------------------
 
+### Fixed
+
+- Input handler ignored volcanic input which was not given as separate files / data sets per hemisphere
+- Fix heat uptake definition to multiply by the whole Earth area, rather than just the ocean area.
+
 ### Changed
+
 - The upwelling-diffusion energy budget runs in a numba-compiled kernel, about 13 times faster per year with bit-identical results. ``numba`` is a new dependency.
 
 ### Added
+
 - ``UpwellingDiffusionModel.run_years`` steps the thermal model through several years in one call, about 25 times faster than calling ``energy_budget`` before this change.
 - ``use_numba`` option (run config or thermal-model parameters): ``False`` runs the previous numpy energy budget, bit-identical to the kernel and as fast as before this change. It is also used automatically when numba is not installed.
 
@@ -29,15 +36,18 @@ The changes listed in this file are categorised as follows:
 ---------------------------
 
 ### Added
+
 - Parallelisation wrapper `cscmparwrapper.py` caps max number of workers if the number exceeds the number of configurations times scenarios to do.
 - Support for Pacific Decadal Oscillation (PDO) pattern effects in the upwelling-diffusion thermal model. Monthly ``pdo_index_data`` can modulate the climate feedback through ``delta_lambda_pdo`` and ocean heat uptake through ``pdo_efficacy_scale``; both default to ``0.0`` to preserve existing behaviour.
 - ``delta_lambda_pdo`` and ``pdo_efficacy_scale`` parameters in standard forcing configuration distributions.
 - ``dynamic_lambda`` and ``anomalous_radiation`` thermal-model diagnostics, with ``Dynamic Feedback Lambda`` available in reformatted results.
 
 ### Changed
+
 - The thermal-model ``energy_budget`` interface now accepts a forcing list, aerosol pattern weight, and simulation-year index so aerosol- and PDO-driven feedbacks are updated within each model timestep.
 
 ### Fixed
+
 - PDO feedback and efficacy now reset when the PDO index returns to zero, instead of keeping the last non-zero month's value.
 - `_run` no longer crashes when `pdo_index_data` is given in the config but `pamset_udm` is not, and no longer writes the PDO data into the caller's `pamset_udm`.
 - `pdo_index_data` with the wrong shape now raises a `ValueError` at setup.

@@ -2,7 +2,8 @@ import os
 
 import numpy as np
 
-from ciceroscm import input_handler
+from ciceroscm import CICEROSCM, input_handler
+from ciceroscm.constants import DAY_YEAR, EARTH_AREA, SEC_DAY
 from ciceroscm.parallel.cscmparwrapper import CSCMParWrapper, run_ciceroscm_parallel
 
 
@@ -71,6 +72,7 @@ def test_cscmparwrapper(test_data_dir):
         "Carbon Flux|Land",
         "Airborne fraction CO2",
         "Carbon Flux|Ocean",
+        "Heat Uptake",
         "Invalid Variable",
     ]
     results = parwrapper.run_over_cfgs(cfgs, output_variables)
@@ -85,6 +87,7 @@ def test_cscmparwrapper(test_data_dir):
             "Carbon Flux|Land",
             "Airborne fraction CO2",
             "Carbon Flux|Ocean",
+            "Heat Uptake",
         ]
     )
     assert set(results["scenario"].unique()) == set(["ssp245"])
@@ -94,6 +97,22 @@ def test_cscmparwrapper(test_data_dir):
     test_not_empty = results[2000]
     assert len(test_length.values[0]) == 158
     assert test_not_empty.values.any()
+
+    non_par_comparison = CICEROSCM(scendata)
+    non_par_comparison._run(
+        {"results_as_dict": True},
+        pamset_udm=cfgs[0]["pamset_udm"],
+        pamset_emiconc=cfgs[0]["pamset_emiconc"],
+    )
+    print(non_par_comparison.results.keys())
+    heat_uptake_parallel = results.query(
+        'variable=="Heat Uptake" & scenario=="ssp245" & run_id=="13555_old_NR_rounded"'
+    ).iloc[:, 7:]
+    heat_uptake_parallel = [val for val in heat_uptake_parallel.values.flatten()]
+    heat_uptake_serial = (
+        non_par_comparison.results["RIB_glob"] * EARTH_AREA * 1e-21 * SEC_DAY * DAY_YEAR
+    )
+    assert np.allclose(heat_uptake_serial, heat_uptake_parallel)
 
 
 def test_ciceroscm_run_parallel_many_scenarios(test_data_dir):
