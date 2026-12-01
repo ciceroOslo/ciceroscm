@@ -9,6 +9,7 @@ from scipy.linalg.lapack import get_lapack_funcs
 
 # TODO Go over and move additional constants to ciceroscm/constants.py
 from ..constants import DAY_YEAR, SEC_DAY, WATER_DENSITY, WATER_HEAT_CAPACITY
+from ._udm_kernel import NUMBA_DEFAULT, OUT_KEYS, run_years
 from .abstract_thermal_model import AbstractThermalModel
 
 LOGGER = logging.getLogger(__name__)
@@ -179,8 +180,15 @@ class UpwellingDiffusionModel(
         Parameters
         ----------
         params : dict
-              Physical parameters to define the instance
+              Physical parameters to define the instance. May also hold
+              ``use_numba``: True steps the ocean with the numba kernel,
+              False with the numpy implementation. Both give bit-identical
+              results; the default is the kernel when numba is installed.
         """
+        use_numba = None if params is None else params.get("use_numba")
+        self.use_numba = NUMBA_DEFAULT if use_numba is None else bool(use_numba)
+        if params is not None:
+            params = {k: v for k, v in params.items() if k != "use_numba"}
         super().__init__(params)
         self.pamset = check_pamset(self.pamset)
 
@@ -215,6 +223,7 @@ class UpwellingDiffusionModel(
             "dtemp": 0.0,
         }
         self.dtempprev = 0.0
+        self._kernel = self._kernel_args()
 
     # ------------------------------------------------------------------
     # Pattern-mediated feedback capability.
@@ -575,6 +584,29 @@ class UpwellingDiffusionModel(
             Ocean heat content change down to 700 m OHC700,
             Ocean heat content change total OHCTOT
         """
+        if not self.use_numba:
+            return self._energy_budget_numpy(forc_list, w_aero, year_index)
+        forc_nh, forc_sh, fn_volc, fs_volc = forc_list
+        res = self.run_years(
+            np.array([[forc_nh, forc_sh]], dtype=float),
+            np.asarray(fn_volc, dtype=float).reshape(1, -1),
+            np.asarray(fs_volc, dtype=float).reshape(1, -1),
+            [w_aero],
+            year_index,
+        )
+        res = {key: value[0] for key, value in res.items()}
+        res["tn"], res["ts"] = self.tn, self.ts
+        return res
+
+    def _energy_budget_numpy(  # pylint: disable=too-many-locals, too-many-statements
+        self, forc_list, w_aero=0, year_index=0
+    ):
+        """
+        ``energy_budget`` in numpy, used when ``use_numba`` is False
+
+        Bit-identical to the kernel. Without numba the kernel runs
+        uncompiled and is several times slower than this.
+        """
         forc_nh, forc_sh, fn_volc, fs_volc = forc_list
         # --- At the start of the year, store the initial temperature profiles ---
         tn_start = self.tn.copy()
@@ -767,6 +799,159 @@ class UpwellingDiffusionModel(
             "dynamic_lambda": rlambda_eff_mean,
             "pdo_index": self.pdo_index,
         }
+
+    def _feedback_steps(self, w_aero, year_index):
+        """
+        Feedback and ocean efficacy at each step of one year
+
+        Follows ``set_feedback_gregory``: once a year, or every step when
+        the feedback or efficacy follow the PDO index.
+        """
+        ldtime = self.pamset["ldtime"]
+        if self.pdo_index_data is not None and (
+            self.pamset["delta_lambda_pdo"] != 0.0
+            or self.pamset["pdo_efficacy_scale"] != 0.0
+        ):
+            pdo = np.asarray(self.pdo_index_data[year_index], dtype=float)
+            rlamda = (
+                1.0 / self.pamset["lambda"]
+                + w_aero * self.pamset["delta_lambda_aero"]
+                + self.pamset["delta_lambda_pdo"] * pdo
+            )
+            efficacy = (
+                self.pamset.get("ocean_efficacy", 1.0)
+                + self.pamset["pdo_efficacy_scale"] * pdo
+            )
+            self.pdo_index = pdo[-1]
+            self.set_feedback_gregory(w_aero)
+            mean = 0
+            for value in rlamda:
+                mean += value / ldtime
+            return rlamda, efficacy, mean
+        self.set_feedback_gregory(w_aero)
+        efficacy = self.pamset.get("ocean_efficacy", 1.0)
+        if self.pdo_index_data is not None:
+            efficacy = efficacy + self.pamset["pdo_efficacy_scale"] * self.pdo_index
+        rlamda = self.pamset["rlamda"]
+        return np.full(ldtime, rlamda), np.full(ldtime, efficacy), rlamda
+
+    def _kernel_args(self):
+        """Run-constant parameters and geometry for ``run_years``."""
+        pam = self.pamset
+        dz0 = self.dz[0]
+        pam_tuple = tuple(
+            float(v)
+            for v in (
+                pam["W"],
+                pam["cpi"],
+                pam["beto"],
+                pam["threstemp"],
+                pam["rlamdo"],
+                pam["foan"],
+                pam["foas"],
+                pam["ebbeta"],
+                pam["dt"],
+                pam["c1"],
+                pam["fnso"],
+                SEC_DAY * DAY_YEAR,
+                pam.get("ocean_efficacy", 1.0),
+                WATER_HEAT_CAPACITY * WATER_DENSITY,
+                1030.0 * 3.997e-19 * 2.55e14,  # as in ocean_temperature
+                (1 + dz0 // 100.0) - dz0 / 100.0,
+                int(7 - dz0 // 100.0),
+            )
+        )
+        coeffs = (
+            float(self._coeff_c1),
+            float(self._coeff_a0),
+            float(self._coeff_inv_dz0),
+            float(self._coeff_inv_dz1),
+            float(self._coeff_inv_dz_last),
+            self._coeff_a_mid,
+            self._coeff_c2,
+            self._coeff_inv_dz_mid,
+        )
+        geom = (self.dz, self._eb_deep_fac_n, self._eb_deep_fac_s, coeffs)
+        return pam_tuple, geom
+
+    def run_years(  # pylint: disable=too-many-arguments,too-many-locals
+        self, forc, fn_volc, fs_volc, w_aero=None, year_index=0
+    ):
+        """
+        Energy budget for several consecutive years
+
+        Equivalent to calling ``energy_budget`` once per year, but with
+        ``use_numba`` the ocean is stepped by one call to the compiled
+        kernel.
+
+        Parameters
+        ----------
+        forc : np.ndarray
+            Northern and southern hemispheric forcing (W/m^2), shape
+            (years, 2)
+        fn_volc, fs_volc : np.ndarray
+            Northern and southern volcanic forcing (W/m^2), shape
+            (years, steps per year or fewer)
+        w_aero : sequence of float, optional
+            Aerosol pattern weight for each year, zero if not given
+        year_index : int, optional
+            Index of the first year, for the PDO index data
+
+        Returns
+        -------
+        dict
+            Results as from ``energy_budget`` (except the ocean
+            temperature profiles), each an array over the years
+        """
+        nyears = len(forc)
+        w_aero = np.zeros(nyears) if w_aero is None else w_aero
+        if not self.use_numba:
+            res = [
+                self._energy_budget_numpy(
+                    [forc[i, 0], forc[i, 1], fn_volc[i], fs_volc[i]],
+                    w_aero[i],
+                    year_index + i,
+                )
+                for i in range(nyears)
+            ]
+            return {
+                key: np.array([r[key] for r in res])
+                for key in res[0]
+                if key not in ("tn", "ts")
+            }
+        rlamda = np.empty((nyears, self.pamset["ldtime"]))
+        efficacy = np.empty_like(rlamda)
+        dynamic_lambda, pdo_index = np.empty(nyears), np.empty(nyears)
+        out = np.empty((nyears, len(OUT_KEYS)))
+        prev = np.array([self.prev_values["fn"], self.prev_values["fs"]])
+        # new arrays, so profiles returned for earlier years stay unchanged
+        self.tn, self.ts = self.tn.copy(), self.ts.copy()
+        for i in range(nyears):
+            rlamda[i], efficacy[i], dynamic_lambda[i] = self._feedback_steps(
+                w_aero[i], year_index + i
+            )
+            pdo_index[i] = self.pdo_index
+        run_years(
+            (self.tn, self.ts, prev),
+            forc,
+            fn_volc,
+            fs_volc,
+            rlamda,
+            efficacy,
+            *self._kernel,
+            out,
+        )
+        res = dict(zip(OUT_KEYS, out.T))
+        for key in ("dtemp", "dtemp_air", "dtemp_sea"):
+            res[key] = (
+                res[key[:5] + "nh" + key[5:]] + res[key[:5] + "sh" + key[5:]]
+            ) / 2.0
+        res["RIB"] = (res["RIBN"] + res["RIBS"]) / 2.0
+        res["dynamic_lambda"] = dynamic_lambda
+        res["pdo_index"] = pdo_index
+        self.prev_values["fn"], self.prev_values["fs"] = prev
+        self.prev_values["dtemp"] = res["dtemp"][-1]
+        return res
 
     def _calculate_anomalous_radiation(self, tn_start, ts_start):
         """
