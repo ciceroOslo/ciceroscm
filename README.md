@@ -102,6 +102,33 @@ The concentration and emission parameterset (which is needed for emission runs) 
 * lifetime_mode - Lifetime mode for methane, valid options are TAR (for following the third IPCC assessment report), CONSTANT (for a constant value of 12 years) or a wigley exponent behaviour. TAR is the default, but wigley is a hidden default if you send a value for this option which is not TAR nor CONSTANT
 * just_one - this is an optional parameter which allows you to run with the forcing of a single component to the upwelling diffusion model. It should be set equal to the component you are interested in seeing the effects of.
 
+##### Methane and ozone references
+
+By default, TAR methane lifetime uses the run's 2000 NOx, CO and NMVOC emissions as references. Tropospheric ozone uses the run's emissions and input CH4 concentration in `ref_yr` (2010 by default). Emissions references include configured perturbations.
+
+To reuse the same references across experiments, extract them once from baseline inputs and pass the dictionary in `pamset_emiconc`:
+
+```python
+from ciceroscm.input_handler import InputHandler
+
+baseline = InputHandler({
+    "emissions_file": "baseline_emissions.txt",
+    "concentrations_file": "baseline_concentrations.txt",
+    "gaspam_file": "gas_parameters.txt",
+})
+references = baseline.get_reference_values(ref_yr=2010)
+pamset_emiconc = {"ref_yr": 2010, "em_ref_values": references}
+
+# Use the same parameter set with each configured scenario model.
+scenario_model._run({"results_as_dict": True}, pamset_emiconc=pamset_emiconc)
+```
+
+The prepass also accepts `emissions_data` and `concentrations_data` and applies any configured emissions perturbations to a copy. File inputs are restricted to the input handler's configured years, which must include 2000 and `ref_yr`.
+
+Alternatively, supply `em_ref_file` or `em_ref_data` in `pamset_emiconc` to obtain emissions references from a separate emissions dataset. The `em_ref_values` dictionary can override individual values: `NOx_ref_CH4`, `CO_ref_CH4`, `NMVOC_ref_CH4`, `NOx_ref_O3`, `CO_ref_O3`, `NMVOC_ref_O3`, and `CH4_ref_O3`. Missing emissions values come from the separate dataset if supplied, or from the run's emissions otherwise. `CH4_ref_O3` is a concentration, not an emission: when omitted it comes from the run's input concentrations in `ref_yr`. Values must use the model's units, and the CH4 concentration reference must be positive. Reference values do not change the scenario's actual emissions.
+
+For formats, precedence, and reset behaviour, see the [reference input documentation](docs/source/concentrations_emissions_handler.rst).
+
 #### pamset_carbon
 The parameterset for the default carbon cycle (a carbon cycle model is needed for emission runs) takes the following parameters. (Default value in paranthesis):
 * beta_f (0.287) -Fertilisation factor in Joos scheme carbon cycle

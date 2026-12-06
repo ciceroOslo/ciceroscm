@@ -21,6 +21,7 @@ The changes listed in this file are categorised as follows:
 
 - Input handler ignored volcanic input which was not given as separate files / data sets per hemisphere
 - Fix heat uptake definition to multiply by the whole Earth area, rather than just the ocean area.
+- Reject unavailable reference years and misaligned emissions rather than indexing an unintended year.
 
 ### Changed
 
@@ -28,6 +29,7 @@ The changes listed in this file are categorised as follows:
 
 ### Added
 
+- Optional methane and ozone reference emissions via ``em_ref_file``, ``em_ref_data``, or individual ``em_ref_values``, including a direct ozone reference CH4 concentration. ``InputHandler.get_reference_values`` prepares a reusable dictionary from baseline inputs.
 - ``UpwellingDiffusionModel.run_years`` steps the thermal model through several years in one call, about 25 times faster than calling ``energy_budget`` before this change.
 - ``use_numba`` option (run config or thermal-model parameters): ``False`` runs the previous numpy energy budget, bit-identical to the kernel and as fast as before this change. It is also used automatically when numba is not installed.
 
