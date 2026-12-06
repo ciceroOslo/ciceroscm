@@ -71,6 +71,66 @@ def test_get_data_and_more(test_data_dir):
         ih.get_data("unicorn_emissions")
 
 
+def test_get_reference_values_from_file_and_data(test_data_dir):
+    emissions_file = os.path.join(test_data_dir, "ssp245_em_RCMIP.txt")
+    concentrations_file = os.path.join(test_data_dir, "ssp245_conc_RCMIP.txt")
+    gas_file = os.path.join(test_data_dir, "gases_vupdate_2022_AR6.txt")
+    emissions = input_handler.read_inputfile(emissions_file)
+    concentrations = input_handler.read_inputfile(concentrations_file)
+    ih = input_handler.InputHandler(
+        {
+            "emissions_file": emissions_file,
+            "concentrations_file": concentrations_file,
+            "gaspam_file": gas_file,
+        }
+    )
+    expected = {
+        f"{species}_ref_{calculation}": emissions.at[year, species]
+        for calculation, year in (("CH4", 2000), ("O3", 2005))
+        for species in ("NOx", "CO", "NMVOC")
+    }
+    expected["CH4_ref_O3"] = concentrations.at[2005, "CH4"]
+    assert ih.get_reference_values(ref_yr=2005) == expected
+
+    data_handler = input_handler.InputHandler(
+        {"emissions_data": emissions, "concentrations_data": concentrations}
+    )
+    assert data_handler.get_reference_values(ref_yr=2005) == expected
+    assert data_handler.get_reference_values(
+        ref_yr=2005, keys=["NOx_ref_O3"]
+    ) == {"NOx_ref_O3": expected["NOx_ref_O3"]}
+
+
+def test_get_reference_values_applies_perturbations_without_mutating_input():
+    emissions = pd.DataFrame(
+        {"NOx": [1.0, 4.0], "CO": [2.0, 5.0], "NMVOC": [3.0, 6.0]},
+        index=[2000, 2010],
+    )
+    concentrations = pd.DataFrame({"CH4": [1800.0]}, index=[2010])
+    original = emissions.copy(deep=True)
+    ih = input_handler.InputHandler(
+        {
+            "emissions_data": emissions,
+            "concentrations_data": concentrations,
+            "perturb_em_data": pd.DataFrame(
+                [{"component": "NOx", "year": 2000, "emission": 7.0}]
+            ),
+        }
+    )
+    references = ih.get_reference_values()
+    assert references["NOx_ref_CH4"] == 8.0
+    assert references["CH4_ref_O3"] == 1800.0
+    pd.testing.assert_frame_equal(emissions, original)
+
+
+def test_get_reference_values_requires_requested_concentration_year():
+    ih = input_handler.InputHandler(
+        {"concentrations_data": pd.DataFrame({"CH4": [1800.0]}, index=[2000])}
+    )
+    with pytest.raises(ValueError, match="Missing year 2010.*ozone reference CH4"):
+        ih.get_reference_values(keys=["CH4_ref_O3"])
+
+
 def test_read_volc_sun(test_data_dir):
     ih = input_handler.InputHandler(
         {

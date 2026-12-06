@@ -12,6 +12,13 @@ import pandas as pd
 from ._utils import cut_and_check_pamset, write_results_tsv
 from .carbon_cycle.common_carbon_cycle_functions import calculate_airborne_fraction
 from .component_factory_functions import create_carbon_cycle_model
+from .input_handler import (
+    EMISSION_REFERENCE_KEYS,
+    InputHandler,
+    _ozone_ch4_reference,
+    _reference_number,
+    extract_emissions_references,
+)
 from .make_plots import plot_output2
 from .perturbations import (
     ForcingPerturbation,
@@ -21,7 +28,6 @@ from .perturbations import (
 from .pub_utils import make_cl_and_br_dictionaries
 
 LOGGER = logging.getLogger(__name__)
-
 
 def check_pamset(pamset):
     """
@@ -76,6 +82,9 @@ def check_pamset(pamset):
         "nystart": 1750,
         "nyend": 2100,
         "emstart": 1850,
+        "em_ref_file": None,
+        "em_ref_data": None,
+        "em_ref_values": None,
     }
     pamset = cut_and_check_pamset(required, pamset, used=used, cut_warnings=True)
     return pamset
@@ -148,6 +157,9 @@ class ConcentrationsEmissionsHandler:
             concentration-driven simulations.
     emis : pd.Dataframe
             Emissions input read from file.
+    emission_references, emission_reference_sources : dict
+            Resolved reference values and their sources, populated as the
+            methane and ozone calculations are used and cleared on reset.
     precalc_dict : dict
             Cached precomputed concentration and forcing tables for
             vanilla gases, plus helper lists used when building each
@@ -212,6 +224,7 @@ class ConcentrationsEmissionsHandler:
         self.pamset["conc_run"] = input_handler.conc_run()
         if input_handler.optional_pam("perturb_em"):
             perturb_emissions(input_handler, self.emis)
+        self._check_emissions_year_alignment()
         if input_handler.optional_pam("perturb_forc"):
             self.pamset["forc_pert"] = ForcingPerturbation(input_handler, self.years[0])
         self.pamset["cl_dict"], self.pamset["br_dict"] = make_cl_and_br_dictionaries(
@@ -392,6 +405,11 @@ class ConcentrationsEmissionsHandler:
         if preexisting:
             new_pamset = check_pamset(pamset)
             self.pamset = check_pamset_consistency(self.pamset, new_pamset)
+            if pamset is not None:
+                if "em_ref_data" in pamset and "em_ref_file" not in pamset:
+                    self.pamset.pop("em_ref_file", None)
+                elif "em_ref_file" in pamset and "em_ref_data" not in pamset:
+                    self.pamset.pop("em_ref_data", None)
 
         self.avoid_regional_double_counting()
         self.carbon_cycle.reset_co2_hold(pamset_carbon)
@@ -406,6 +424,81 @@ class ConcentrationsEmissionsHandler:
                 self.forc[tracer] = np.zeros(years_tot)
         self.forc["Total_forcing"] = np.zeros(years_tot)
         self._build_df_gas_cache()
+        self.emission_references = {}
+        self.emission_reference_sources = {}
+        self._reference_emissions = None
+        self._reference_input_handler = None
+        self._ozone_ch4_reference = None
+
+    def _resolve_emissions_references(self, calculation):  # pylint: disable=too-many-locals, too-many-branches, too-many-statements
+        """Resolve and cache the references required by one calculation.
+
+        For ozone, also validate and cache the input CH4 concentration.
+        """
+        keys = [
+            key
+            for key, (_, group) in EMISSION_REFERENCE_KEYS.items()
+            if group == calculation
+        ]
+        values = self.pamset.get("em_ref_values")
+        if values is None:
+            values = {}
+        if not isinstance(values, dict):
+            raise ValueError("em_ref_values must be a dictionary")
+        unknown = set(values) - (EMISSION_REFERENCE_KEYS.keys() | {"CH4_ref_O3"})
+        if unknown:
+            raise ValueError(f"Unknown emissions references: {sorted(unknown)}")
+        for key, value in values.items():
+            _reference_number(value, key)
+
+        resolved = {key: values[key] for key in keys if key in values}
+        sources = {key: "em_ref_values" for key in resolved}
+        missing = [key for key in keys if key not in resolved]
+        if missing:
+            ref_file = self.pamset.get("em_ref_file")
+            ref_data = self.pamset.get("em_ref_data")
+            if ref_file is not None or ref_data is not None:
+                if self._reference_emissions is None:
+                    cfg = {"gaspam_data": self.df_gas}
+                    if ref_file is not None:
+                        cfg["em_ref_file"] = ref_file
+                    elif ref_data is not None:
+                        cfg["em_ref_data"] = ref_data
+                    self._reference_input_handler = InputHandler(cfg)
+                    self._reference_emissions = self._reference_input_handler.get_data(
+                        "em_ref"
+                    )
+                emissions = self._reference_emissions
+                source = "em_ref_file" if ref_file is not None else "em_ref_data"
+                if ref_file is not None:
+                    self._reference_input_handler.check_gaspam_compatibility(
+                        {key: EMISSION_REFERENCE_KEYS[key][0] for key in missing}
+                    )
+            else:
+                emissions = self.emis
+                source = "scenario emissions"
+            resolved.update(
+                extract_emissions_references(emissions, self.pamset["ref_yr"], missing)
+            )
+            sources.update({key: source for key in missing})
+        self.emission_references.update(resolved)
+        self.emission_reference_sources.update(sources)
+        if calculation == "O3":
+            if "CH4_ref_O3" in values:
+                ref_ch4 = _reference_number(values["CH4_ref_O3"], "ozone reference CH4")
+                if ref_ch4 <= 0:
+                    raise ValueError("Ozone reference CH4 concentration must be positive")
+                self._ozone_ch4_reference = ref_ch4
+            else:
+                self._ozone_ch4_reference = _ozone_ch4_reference(
+                    self.conc_in, self.pamset["ref_yr"]
+                )
+
+    def _check_emissions_year_alignment(self):
+        if len(self.emis) < len(self.years) or not np.array_equal(
+            self.emis.index[: len(self.years)].to_numpy(), self.years
+        ):
+            raise ValueError("Emissions years are not aligned with simulation years")
 
     def _build_df_gas_cache(self):
         """Cache hot-path df_gas column accesses and emis numpy arrays."""
@@ -421,6 +514,7 @@ class ConcentrationsEmissionsHandler:
         self._inv_tau3_ch4 = 1.0 / float(self.df_gas["TAU3"]["CH4"])
         # emis as numpy arrays; index 0 corresponds to nystart (self.years[0])
         self._yr0 = int(self.years[0])
+        self._check_emissions_year_alignment()
         self._emis_arr = {col: self.emis[col].to_numpy() for col in self.emis.columns}
         # Aerosol reference map built once per run (avoids per-call dict construction)
         self._ref_em_species = {
@@ -576,19 +670,25 @@ class ConcentrationsEmissionsHandler:
         yr_0 = self.years[0]
         tracer = "TROP_O3"
         yr_idx = yr - self._yr0
-        ref_yr_idx = self.pamset["ref_yr"] - self._yr0
+        if self._ozone_ch4_reference is None:
+            self._resolve_emissions_references("O3")
         # ALOG(1700.0))  !Concentration in 2010 &
         self.conc[tracer][yr] = (
             30.0
             + 6.7
             * (
                 np.log(self.conc["CH4"][yr])
-                - np.log(self.conc_in["CH4"][self.pamset["ref_yr"]])
+                - np.log(self._ozone_ch4_reference)
             )
-            + 0.17 * (self._emis_arr["NOx"][yr_idx] - self._emis_arr["NOx"][ref_yr_idx])
-            + 0.0014 * (self._emis_arr["CO"][yr_idx] - self._emis_arr["CO"][ref_yr_idx])
+            + 0.17
+            * (self._emis_arr["NOx"][yr_idx] - self.emission_references["NOx_ref_O3"])
+            + 0.0014
+            * (self._emis_arr["CO"][yr_idx] - self.emission_references["CO_ref_O3"])
             + 0.0042
-            * (self._emis_arr["NMVOC"][yr_idx] - self._emis_arr["NMVOC"][ref_yr_idx])
+            * (
+                self._emis_arr["NMVOC"][yr_idx]
+                - self.emission_references["NMVOC_ref_O3"]
+            )
         )
         # RBS101115
         # IF (yr_ix.LT.yr_2010) THEN ! Proportional to TROP_O3 build-up
@@ -863,17 +963,24 @@ class ConcentrationsEmissionsHandler:
         if self.pamset["lifetime_mode"] == "TAR":
             # 1751 is reference conc in 2000
             yr_idx = yr - self._yr0
-            yr_2000_idx = 2000 - self._yr0
+            if "NOx_ref_CH4" not in self.emission_references:
+                self._resolve_emissions_references("CH4")
             dln_oh = (
                 -0.32 * (np.log(conc_local) - np.log(1751.0))
                 + 0.0042
-                * (self._emis_arr["NOx"][yr_idx] - self._emis_arr["NOx"][yr_2000_idx])
+                * (
+                    self._emis_arr["NOx"][yr_idx]
+                    - self.emission_references["NOx_ref_CH4"]
+                )
                 - 0.000105
-                * (self._emis_arr["CO"][yr_idx] - self._emis_arr["CO"][yr_2000_idx])
+                * (
+                    self._emis_arr["CO"][yr_idx]
+                    - self.emission_references["CO_ref_CH4"]
+                )
                 - 0.000315
                 * (
                     self._emis_arr["NMVOC"][yr_idx]
-                    - self._emis_arr["NMVOC"][yr_2000_idx]
+                    - self.emission_references["NMVOC_ref_CH4"]
                 )
             )
             q = q * (dln_oh + 1)
