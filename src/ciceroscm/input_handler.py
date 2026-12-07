@@ -68,9 +68,7 @@ def _ozone_ch4_reference(concentrations, ref_yr):
         raise ValueError(f"Missing year {ref_yr} for ozone reference CH4 concentration")
     if "CH4" not in concentrations.columns:
         raise ValueError("Missing CH4 column for ozone reference concentration")
-    value = _reference_number(
-        concentrations.at[ref_yr, "CH4"], "ozone reference CH4"
-    )
+    value = _reference_number(concentrations.at[ref_yr, "CH4"], "ozone reference CH4")
     if value <= 0:
         raise ValueError("Ozone reference CH4 concentration must be positive")
     return value
@@ -614,7 +612,9 @@ class InputHandler:
             if self.optional_pam("perturb_em"):
                 emissions = emissions.copy()
                 perturb_emissions(self, emissions)
-            result.update(extract_emissions_references(emissions, ref_yr, emissions_keys))
+            result.update(
+                extract_emissions_references(emissions, ref_yr, emissions_keys)
+            )
         if "CH4_ref_O3" in keys:
             result["CH4_ref_O3"] = _ozone_ch4_reference(
                 self.get_data("concentrations"), ref_yr

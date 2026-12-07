@@ -96,9 +96,9 @@ def test_get_reference_values_from_file_and_data(test_data_dir):
         {"emissions_data": emissions, "concentrations_data": concentrations}
     )
     assert data_handler.get_reference_values(ref_yr=2005) == expected
-    assert data_handler.get_reference_values(
-        ref_yr=2005, keys=["NOx_ref_O3"]
-    ) == {"NOx_ref_O3": expected["NOx_ref_O3"]}
+    assert data_handler.get_reference_values(ref_yr=2005, keys=["NOx_ref_O3"]) == {
+        "NOx_ref_O3": expected["NOx_ref_O3"]
+    }
 
 
 def test_get_reference_values_applies_perturbations_without_mutating_input():

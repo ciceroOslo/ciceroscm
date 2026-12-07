@@ -174,7 +174,9 @@ def test_partial_values_fall_back_to_perturbed_scenario(ce_handler):
     ce_handler.reset_with_new_pams({"em_ref_values": {"NOx_ref_CH4": 42.0}})
     ce_handler.methane_lifetime(0.1, 1751.0, 2001)
     assert ce_handler.emission_references["NOx_ref_CH4"] == 42.0
-    assert ce_handler.emission_references["CO_ref_CH4"] == ce_handler.emis.at[2000, "CO"]
+    assert (
+        ce_handler.emission_references["CO_ref_CH4"] == ce_handler.emis.at[2000, "CO"]
+    )
     assert ce_handler.emission_reference_sources["CO_ref_CH4"] == "scenario emissions"
 
 

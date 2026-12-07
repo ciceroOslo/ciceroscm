@@ -29,6 +29,7 @@ from .pub_utils import make_cl_and_br_dictionaries
 
 LOGGER = logging.getLogger(__name__)
 
+
 def check_pamset(pamset):
     """
     Check that parameterset has necessary values for run
@@ -430,7 +431,9 @@ class ConcentrationsEmissionsHandler:
         self._reference_input_handler = None
         self._ozone_ch4_reference = None
 
-    def _resolve_emissions_references(self, calculation):  # pylint: disable=too-many-locals, too-many-branches, too-many-statements
+    def _resolve_emissions_references(
+        self, calculation
+    ):  # pylint: disable=too-many-locals, too-many-branches, too-many-statements
         """Resolve and cache the references required by one calculation.
 
         For ozone, also validate and cache the input CH4 concentration.
@@ -487,7 +490,9 @@ class ConcentrationsEmissionsHandler:
             if "CH4_ref_O3" in values:
                 ref_ch4 = _reference_number(values["CH4_ref_O3"], "ozone reference CH4")
                 if ref_ch4 <= 0:
-                    raise ValueError("Ozone reference CH4 concentration must be positive")
+                    raise ValueError(
+                        "Ozone reference CH4 concentration must be positive"
+                    )
                 self._ozone_ch4_reference = ref_ch4
             else:
                 self._ozone_ch4_reference = _ozone_ch4_reference(
@@ -675,11 +680,7 @@ class ConcentrationsEmissionsHandler:
         # ALOG(1700.0))  !Concentration in 2010 &
         self.conc[tracer][yr] = (
             30.0
-            + 6.7
-            * (
-                np.log(self.conc["CH4"][yr])
-                - np.log(self._ozone_ch4_reference)
-            )
+            + 6.7 * (np.log(self.conc["CH4"][yr]) - np.log(self._ozone_ch4_reference))
             + 0.17
             * (self._emis_arr["NOx"][yr_idx] - self.emission_references["NOx_ref_O3"])
             + 0.0014
