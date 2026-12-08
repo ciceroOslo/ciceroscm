@@ -46,7 +46,11 @@ openscm_to_cscm_dict = {
     "Atmospheric Concentrations|N2O": "N2O",
     "Atmospheric Concentrations|Ozone|Tropospheric'": "TROP_O3",
 }
-forc_sums = ["Aerosols", "Aerosols|Direct Effect"]
+# Summed forcing outputs and the forcing columns each one adds up
+forc_sums = {
+    "Aerosols": ["SO4_DIR", "SO4_IND", "BC", "OC"],
+    "Aerosols|Direct Effect": ["SO4_DIR", "BC", "OC"],
+}
 fgas_list = [
     "HFC125",
     "HFC134a",
@@ -168,20 +172,19 @@ carbon_cycle_outputs = {
 
 
 def get_data_from_forc_common(
-    df_temp, variable, v_dict, volc=0, sun=0
+    df_temp, variable, volc=0, sun=0
 ):  # pylint:disable=too-many-branches
     """
-    Get or calculate forcing when dataframe with forcers
-    variable and variable dictionary
+    Get or calculate forcing from the dataframe of forcers.
+    Sums in forc_sums add up their listed forcing columns.
     If calculating with volcanic and solar forcing
     methods to obtain these need to be supplied
     """
     years = df_temp.Year[:]
     if variable in forc_sums:
         timeseries = np.zeros(len(years))
-        for comp, value in v_dict.items():
-            if variable in comp and value not in forc_sums:
-                timeseries = timeseries + df_temp[value].to_numpy()
+        for comp in forc_sums[variable]:
+            timeseries = timeseries + df_temp[comp].to_numpy()
     elif variable in ("Fgas", "GHG"):
         timeseries = np.zeros(len(years))
         for comp in fgas_list:
@@ -385,10 +388,6 @@ class CSCMREADER:
         if variable == "Total_forcing+sunvolc":
             volc = self.get_volc_forcing(results)
             sun = self.get_sun_forcing(results)
-            return get_data_from_forc_common(
-                df_temp, variable, self.variable_dict, volc, sun
-            )
-        years, timeseries = get_data_from_forc_common(
-            df_temp, variable, self.variable_dict
-        )
+            return get_data_from_forc_common(df_temp, variable, volc, sun)
+        years, timeseries = get_data_from_forc_common(df_temp, variable)
         return years, timeseries

@@ -276,6 +276,23 @@ def test_ciceroscm_short_run(tmpdir, test_data_dir):
     assert len(empty_result[0]) == 0
     assert len(empty_result[1]) == 0
     assert empty_result[2] == "NoUnit"
+    # Aerosol totals are the sums of their forcing components
+    forc = cscm.results["forcing"]
+    assert np.any(forc["SO4_IND"].to_numpy() != 0)
+    for variable, comps in (
+        (
+            "Effective Radiative Forcing|Anthropogenic|Aerosol",
+            ["SO4_DIR", "SO4_IND", "BC", "OC"],
+        ),
+        (
+            "Effective Radiative Forcing|Anthropogenic|Aerosol|Aerosol-radiation Interactions",
+            ["SO4_DIR", "BC", "OC"],
+        ),
+    ):
+        _, aer, _ = cscm_reader.get_variable_timeseries(
+            cscm.results, variable, sfilewriter
+        )
+        assert np.allclose(aer, sum(forc[c].to_numpy() for c in comps))
     # Now test getting some variables
 
     # Put this in again, find out what is happening with CF4
