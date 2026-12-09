@@ -17,16 +17,20 @@ The changes listed in this file are categorised as follows:
 [Unreleased]
 ---------------------------
 
+
+[Version 2.1.5]
+---------------------------
+
 ### Fixed
 
 - Output `Effective Radiative Forcing|Anthropogenic|Aerosol` returned only the direct sulfate forcing (SO4_DIR) since v2.1.0; it is again the sum of SO4_DIR, SO4_IND, BC and OC. `...|Aerosol-radiation Interactions` likewise now includes BC and OC
 - Aerosol totals now include NMVOC, NH3, and NOx in addition to SO4_DIR, SO4_IND, BC, and OC.
-
+- Reject unavailable reference years and misaligned emissions rather than indexing an unintended year.
 
 ### Added
 
 - Functionality to create, specify and send in reference values for species included in methane and ozone chemistry.
-
+- Optional methane and ozone reference emissions via ``em_ref_file``, ``em_ref_data``, or individual ``em_ref_values``, including a direct ozone reference CH4 concentration. ``InputHandler.get_reference_values`` prepares a reusable dictionary from baseline inputs.
 
 [Version 2.1.4]
 ---------------------------
@@ -35,7 +39,6 @@ The changes listed in this file are categorised as follows:
 
 - Input handler ignored volcanic input which was not given as separate files / data sets per hemisphere
 - Fix heat uptake definition to multiply by the whole Earth area, rather than just the ocean area.
-- Reject unavailable reference years and misaligned emissions rather than indexing an unintended year.
 
 ### Changed
 
@@ -43,7 +46,6 @@ The changes listed in this file are categorised as follows:
 
 ### Added
 
-- Optional methane and ozone reference emissions via ``em_ref_file``, ``em_ref_data``, or individual ``em_ref_values``, including a direct ozone reference CH4 concentration. ``InputHandler.get_reference_values`` prepares a reusable dictionary from baseline inputs.
 - ``UpwellingDiffusionModel.run_years`` steps the thermal model through several years in one call, about 25 times faster than calling ``energy_budget`` before this change.
 - ``use_numba`` option (run config or thermal-model parameters): ``False`` runs the previous numpy energy budget, bit-identical to the kernel and as fast as before this change. It is also used automatically when numba is not installed.
 
