@@ -20,6 +20,12 @@ The changes listed in this file are categorised as follows:
 ### Fixed
 
 - Output `Effective Radiative Forcing|Anthropogenic|Aerosol` returned only the direct sulfate forcing (SO4_DIR) since v2.1.0; it is again the sum of SO4_DIR, SO4_IND, BC and OC. `...|Aerosol-radiation Interactions` likewise now includes BC and OC
+- Aerosol totals now include NMVOC, NH3, and NOx in addition to SO4_DIR, SO4_IND, BC, and OC.
+
+
+### Added
+
+- Functionality to create, specify and send in reference values for species included in methane and ozone chemistry.
 
 
 [Version 2.1.4]
