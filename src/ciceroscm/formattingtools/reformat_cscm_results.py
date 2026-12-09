@@ -48,8 +48,8 @@ openscm_to_cscm_dict = {
 }
 # Summed forcing outputs and the forcing columns each one adds up
 forc_sums = {
-    "Aerosols": ["SO4_DIR", "SO4_IND", "BC", "OC"],
-    "Aerosols|Direct Effect": ["SO4_DIR", "BC", "OC"],
+    "Aerosols": ["SO4_DIR", "SO4_IND", "BC", "OC", "NMVOC", "NH3", "NOx"],
+    "Aerosols|Direct Effect": ["SO4_DIR", "BC", "OC", "NMVOC", "NH3", "NOx"],
 }
 fgas_list = [
     "HFC125",

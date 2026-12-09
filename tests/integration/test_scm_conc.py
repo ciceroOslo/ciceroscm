@@ -282,11 +282,11 @@ def test_ciceroscm_short_run(tmpdir, test_data_dir):
     for variable, comps in (
         (
             "Effective Radiative Forcing|Anthropogenic|Aerosol",
-            ["SO4_DIR", "SO4_IND", "BC", "OC"],
+            ["SO4_DIR", "SO4_IND", "BC", "OC", "NMVOC", "NH3", "NOx"],
         ),
         (
             "Effective Radiative Forcing|Anthropogenic|Aerosol|Aerosol-radiation Interactions",
-            ["SO4_DIR", "BC", "OC"],
+            ["SO4_DIR", "BC", "OC", "NMVOC", "NH3", "NOx"],
         ),
     ):
         _, aer, _ = cscm_reader.get_variable_timeseries(
