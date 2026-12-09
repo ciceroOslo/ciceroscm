@@ -19,6 +19,14 @@ The changes listed in this file are categorised as follows:
 
 ### Fixed
 
+- Output `Effective Radiative Forcing|Anthropogenic|Aerosol` returned only the direct sulfate forcing (SO4_DIR) since v2.1.0; it is again the sum of SO4_DIR, SO4_IND, BC and OC. `...|Aerosol-radiation Interactions` likewise now includes BC and OC
+
+
+[Version 2.1.4]
+---------------------------
+
+### Fixed
+
 - Input handler ignored volcanic input which was not given as separate files / data sets per hemisphere
 - Fix heat uptake definition to multiply by the whole Earth area, rather than just the ocean area.
 - Reject unavailable reference years and misaligned emissions rather than indexing an unintended year.

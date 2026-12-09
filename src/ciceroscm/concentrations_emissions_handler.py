@@ -300,6 +300,9 @@ class ConcentrationsEmissionsHandler:
             "SO2": "qdirso2",
             "BC": "qbc",
             "OC": "qoc",
+            "NMVOC": "qnmvoc",
+            "NH3": "qnh3",
+            "NOx": "qnox",
         }
         for aerosol, aerforc in aerosols.items():
             if any(comp.startswith(f"{aerosol}_") for comp in self.df_gas.index):
