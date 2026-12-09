@@ -6,6 +6,7 @@ import pandas as pd
 import pandas.testing as pdt
 
 from ciceroscm import CICEROSCM, input_handler
+from ciceroscm.concentrations_emissions_handler import extract_emissions_references
 from ciceroscm.formattingtools import (
     reformat_cscm_results,
     reformat_inputdata_to_cscm_format,
@@ -117,6 +118,94 @@ def test_ciceroscm_run_emi(tmpdir, test_data_dir):
         files=["output_temp.txt"],
         lines=16,
     )
+
+
+def test_reference_values_reproduce_perturbed_full_run(test_data_dir):
+    cscm = CICEROSCM(
+        {
+            "gaspam_file": os.path.join(test_data_dir, "gases_vupdate_2022_AR6.txt"),
+            "concentrations_file": os.path.join(test_data_dir, "ssp245_conc_RCMIP.txt"),
+            "emissions_file": os.path.join(test_data_dir, "ssp245_em_RCMIP.txt"),
+            "nat_ch4_file": os.path.join(test_data_dir, "natemis_ch4.txt"),
+            "nat_n2o_file": os.path.join(test_data_dir, "natemis_n2o.txt"),
+            "perturb_em_data": pd.DataFrame(
+                [{"component": "NOx", "year": 2000, "emission": 7.0}]
+            ),
+        }
+    )
+    cscm._run({"results_as_dict": True}, pamset_emiconc={"ref_yr": 2005})
+    expected = {
+        key: cscm.results[key].copy(deep=True)
+        for key in ("emissions", "concentrations", "forcing")
+    }
+    references = extract_emissions_references(cscm.ce_handler.emis, ref_yr=2005)
+    cscm._run(
+        {"results_as_dict": True},
+        pamset_emiconc={"ref_yr": 2005, "em_ref_values": references},
+    )
+    for key, frame in expected.items():
+        pdt.assert_frame_equal(cscm.results[key], frame, check_exact=True)
+
+    references["NOx_ref_CH4"] += 50.0
+    cscm._run(
+        {"results_as_dict": True},
+        pamset_emiconc={"ref_yr": 2005, "em_ref_values": references},
+    )
+    pdt.assert_frame_equal(cscm.results["emissions"], expected["emissions"])
+    assert not np.array_equal(
+        cscm.results["concentrations"]["CH4"], expected["concentrations"]["CH4"]
+    )
+
+
+def test_separate_emissions_file_for_short_run(test_data_dir):
+    emissions_file = os.path.join(test_data_dir, "ssp245_em_RCMIP.txt")
+    concentrations_file = os.path.join(test_data_dir, "ssp245_conc_RCMIP.txt")
+    reference_handler = input_handler.InputHandler(
+        {
+            "emissions_file": emissions_file,
+            "concentrations_file": concentrations_file,
+            "gaspam_file": os.path.join(test_data_dir, "gases_vupdate_2022_AR6.txt"),
+        }
+    )
+    references = reference_handler.get_reference_values()
+    references["NOx_ref_CH4"] = 42.0
+    cscm = CICEROSCM(
+        {
+            "gaspam_file": os.path.join(test_data_dir, "gases_vupdate_2022_AR6.txt"),
+            "concentrations_file": concentrations_file,
+            "emissions_file": emissions_file,
+            "nat_ch4_file": os.path.join(test_data_dir, "natemis_ch4.txt"),
+            "nat_n2o_file": os.path.join(test_data_dir, "natemis_n2o.txt"),
+            "nystart": 1990,
+            "nyend": 1999,
+            "emstart": 1995,
+        }
+    )
+    cscm._run(
+        {"results_as_dict": True},
+        pamset_emiconc={
+            "em_ref_file": emissions_file,
+            "em_ref_values": {
+                "NOx_ref_CH4": 42.0,
+                "CH4_ref_O3": references["CH4_ref_O3"],
+            },
+        },
+    )
+    assert cscm.ce_handler.emission_references["NOx_ref_CH4"] == 42.0
+    assert cscm.ce_handler.emission_reference_sources["CO_ref_CH4"] == "em_ref_file"
+    assert cscm.ce_handler.emission_references["CO_ref_O3"] == (
+        input_handler.read_inputfile(emissions_file).at[2010, "CO"]
+    )
+    expected = {
+        key: cscm.results[key].copy(deep=True)
+        for key in ("emissions", "concentrations", "forcing")
+    }
+    cscm._run(
+        {"results_as_dict": True},
+        pamset_emiconc={"em_ref_file": None, "em_ref_values": references},
+    )
+    for key, frame in expected.items():
+        pdt.assert_frame_equal(cscm.results[key], frame, check_exact=True)
 
 
 def test_ciceroscm_short_run(tmpdir, test_data_dir):
@@ -276,6 +365,23 @@ def test_ciceroscm_short_run(tmpdir, test_data_dir):
     assert len(empty_result[0]) == 0
     assert len(empty_result[1]) == 0
     assert empty_result[2] == "NoUnit"
+    # Aerosol totals are the sums of their forcing components
+    forc = cscm.results["forcing"]
+    assert np.any(forc["SO4_IND"].to_numpy() != 0)
+    for variable, comps in (
+        (
+            "Effective Radiative Forcing|Anthropogenic|Aerosol",
+            ["SO4_DIR", "SO4_IND", "BC", "OC", "NMVOC", "NH3", "NOx"],
+        ),
+        (
+            "Effective Radiative Forcing|Anthropogenic|Aerosol|Aerosol-radiation Interactions",
+            ["SO4_DIR", "BC", "OC", "NMVOC", "NH3", "NOx"],
+        ),
+    ):
+        _, aer, _ = cscm_reader.get_variable_timeseries(
+            cscm.results, variable, sfilewriter
+        )
+        assert np.allclose(aer, sum(forc[c].to_numpy() for c in comps))
     # Now test getting some variables
 
     # Put this in again, find out what is happening with CF4

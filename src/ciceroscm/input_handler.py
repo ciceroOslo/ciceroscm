@@ -5,6 +5,7 @@ wither from files or as direct objects
 
 import logging
 import os
+from numbers import Real
 
 import numpy as np
 import pandas as pd
@@ -12,12 +13,65 @@ import pandas as pd
 # from ._utils import check_numeric_pamset
 from ._utils import cut_and_check_pamset
 from .constants import AEROSOL_TRACERS
+from .perturbations import perturb_emissions
 
 LOGGER = logging.getLogger(__name__)
+
+EMISSION_REFERENCE_KEYS = {
+    f"{species}_ref_{calculation}": (species, calculation)
+    for calculation in ("CH4", "O3")
+    for species in ("NOx", "CO", "NMVOC")
+}
 
 default_data_dir = os.path.join(
     os.path.dirname(os.path.realpath(__file__)), "default_data"
 )
+
+
+def _reference_number(value, name):
+    if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(value):
+        raise ValueError(f"{name} must be a finite numeric value")
+    return value
+
+
+def extract_emissions_references(emissions, ref_yr=2010, keys=None):
+    """Extract emissions reference values by year from a DataFrame.
+
+    ``keys`` can restrict extraction to individual reference names. CH4
+    references use 2000 and O3 references use ``ref_yr``. Emissions must
+    have unique year labels and the requested precursor columns.
+    """
+    if not isinstance(emissions, pd.DataFrame):
+        raise ValueError("Reference emissions must be a pandas DataFrame")
+    if not emissions.index.is_unique:
+        raise ValueError("Reference emissions must have unique year labels")
+    if not emissions.columns.is_unique:
+        raise ValueError("Reference emissions must have unique column names")
+    if keys is None:
+        keys = EMISSION_REFERENCE_KEYS
+    result = {}
+    for key in keys:
+        if key not in EMISSION_REFERENCE_KEYS:
+            raise ValueError(f"Unknown emissions reference {key!r}")
+        species, calculation = EMISSION_REFERENCE_KEYS[key]
+        year = 2000 if calculation == "CH4" else ref_yr
+        if year not in emissions.index:
+            raise ValueError(f"Missing year {year} for emissions reference {key}")
+        if species not in emissions.columns:
+            raise ValueError(f"Missing column {species} for emissions reference {key}")
+        result[key] = _reference_number(emissions.at[year, species], key)
+    return result
+
+
+def _ozone_ch4_reference(concentrations, ref_yr):
+    if ref_yr not in concentrations.index:
+        raise ValueError(f"Missing year {ref_yr} for ozone reference CH4 concentration")
+    if "CH4" not in concentrations.columns:
+        raise ValueError("Missing CH4 column for ozone reference concentration")
+    value = _reference_number(concentrations.at[ref_yr, "CH4"], "ozone reference CH4")
+    if value <= 0:
+        raise ValueError("Ozone reference CH4 concentration must be positive")
+    return value
 
 
 def read_components(filename):
@@ -263,6 +317,7 @@ class InputHandler:
                 2100,
             ],
             "emissions": self.read_emissions,
+            "em_ref": read_inputfile,
             "perturb_em": read_csv_no_index_col,
             "perturb_forc": pd.read_csv,
             "rf_luc": self.read_data_on_year_row,
@@ -308,9 +363,9 @@ class InputHandler:
                 )
 
         check_inputfiles(self.cfg)
-        self._check_gaspam_compatibility()
+        self.check_gaspam_compatibility()
 
-    def _check_gaspam_compatibility(self):
+    def check_gaspam_compatibility(self, em_ref_species=None):
         """
         Perform light compatibility check between data in
         gaspam file and in emissions and concentrations data
@@ -318,6 +373,12 @@ class InputHandler:
         Can only be performed if the InputHandler instance
         has access to gaspam data of some sort and paths to
         emissions and concentrations data files
+
+        Parameters
+        ----------
+        em_ref_species : dict, optional
+            Reference names mapped to the species needed from an
+            ``em_ref_file``. Only those species are checked.
         """
         if "gaspam_file" in self.cfg or "gaspam_data" in self.cfg:
             df_gas = self.get_data("gaspam").drop(
@@ -331,6 +392,20 @@ class InputHandler:
                     "BMB_AEROS",
                 ]
             )
+            if em_ref_species and "em_ref_file" in self.cfg:
+                ref_file = self.cfg["em_ref_file"]
+                units = pd.read_csv(ref_file, sep=r"\s+", index_col=0, nrows=1)
+                for key, species in em_ref_species.items():
+                    if species in units.columns:
+                        if "Unit" not in units.index:
+                            raise ValueError(
+                                f"Missing Unit row in emissions reference file {ref_file}"
+                            )
+                        if units.at["Unit", species] != df_gas.at[species, "EM_UNIT"]:
+                            raise ValueError(
+                                f"Incompatible units for {key} in {ref_file}"
+                            )
+
             if "emissions_file" in self.cfg:
                 em_header = pd.read_csv(
                     self.cfg["emissions_file"], sep=r"\s+", index_col=0, nrows=1
@@ -513,6 +588,38 @@ class InputHandler:
                 data = arr[:, None] if arr.ndim == 1 else arr
             return data
         raise KeyError(f"No user or default data for {what}")
+
+    def get_reference_values(self, ref_yr=2010, keys=None):
+        """Extract reusable references from the handler's run inputs.
+
+        Methane emissions references use 2000; ozone emissions and CH4
+        concentration references use ``ref_yr``. Configured emissions
+        perturbations are applied to a copy before extracting references.
+        ``keys`` optionally restricts the references returned.
+        """
+        all_keys = (*EMISSION_REFERENCE_KEYS, "CH4_ref_O3")
+        if keys is None:
+            keys = all_keys
+        else:
+            keys = tuple(keys)
+        unknown = set(keys) - set(all_keys)
+        if unknown:
+            raise ValueError(f"Unknown references: {sorted(unknown)}")
+        result = {}
+        emissions_keys = [key for key in keys if key in EMISSION_REFERENCE_KEYS]
+        if emissions_keys:
+            emissions = self.get_data("emissions")
+            if self.optional_pam("perturb_em"):
+                emissions = emissions.copy()
+                perturb_emissions(self, emissions)
+            result.update(
+                extract_emissions_references(emissions, ref_yr, emissions_keys)
+            )
+        if "CH4_ref_O3" in keys:
+            result["CH4_ref_O3"] = _ozone_ch4_reference(
+                self.get_data("concentrations"), ref_yr
+            )
+        return result
 
     def read_emissions(self, filename):
         """
