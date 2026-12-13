@@ -18,6 +18,12 @@ The changes listed in this file are categorised as follows:
 ---------------------------
 
 
+### Changed
+
+- Parallel result formatting uses numeric year columns for matching float64
+  timeseries instead of object columns. Metadata and values remain unchanged.
+- Removed use of `inplace=True` for DataFrame operations, now returning modified DataFrames instead.
+
 [Version 2.1.5]
 ---------------------------
 
