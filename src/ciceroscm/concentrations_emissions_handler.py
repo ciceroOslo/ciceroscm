@@ -1138,12 +1138,12 @@ class ConcentrationsEmissionsHandler:
         df_forc["Year"] = self.years
         # Adding in precalculated values:
         df_forc = pd.concat([df_forc, self.precalc_dict["precalc_erf"]], axis=1)
-        df_forc.drop(columns=["TOT_vanilla"], inplace=True)
+        df_forc = df_forc.drop(columns=["TOT_vanilla"])
 
         cols = df_forc.columns.tolist()
         cols = cols[-1:] + cols[:-1]
         df_forc = df_forc[cols]
-        df_forc.rename(columns={"SO2": "SO4_DIR"}, inplace=True)
+        df_forc = df_forc.rename(columns={"SO2": "SO4_DIR"})
         df_emis = self.emis.drop(labels=["CO2_FF", "CO2_AFOLU"], axis=1).drop(
             labels=np.arange(self.years[-1] + 1, self.emis.index[-1] + 1), axis=0
         )
