@@ -6,6 +6,7 @@ import logging
 from concurrent.futures import ProcessPoolExecutor
 from itertools import product
 
+import numpy as np
 import pandas as pd
 
 from .._utils import check_numeric_pamset
@@ -190,9 +191,13 @@ class CSCMParWrapper:  # pylint: disable=too-few-public-methods
         -------
             pd.DataFrame
             A pd.DataFrame instance with all requested output variables
-            over the run timeseries
+            over the run timeseries. Matching float64 timeseries are returned
+            as numeric year columns; other timeseries retain their original
+            mixed-type formatting.
         """
-        runs = []
+        metadata_rows = []
+        year_rows = []
+        value_rows = []
         for pamset in cfgs:
             self.cscm._run(  # pylint: disable=protected-access
                 {"results_as_dict": True, "carbon_cycle_outputs": carbon_cycle_outputs},
@@ -214,25 +219,69 @@ class CSCMParWrapper:  # pylint: disable=too-few-public-methods
                     continue
                 # TODO: change CICERO-SCM-PY to include version number and/or
                 # thermal model and carbon cycle used from the cscm instance
-                data = [
-                    "CICERO-SCM-PY",
-                    self.model,
-                    pamset["Index"],
-                    self.scen,
-                    "World",
-                    variable,
-                    unit,
-                ]
-                data.extend(timeseries)
-                index = [
-                    "climate_model",
-                    "model",
-                    "run_id",
-                    "scenario",
-                    "region",
-                    "variable",
-                    "unit",
-                ]
-                index.extend(years)
-                runs.append(pd.Series(data=data, index=index))
+                metadata_rows.append(
+                    [
+                        "CICERO-SCM-PY",
+                        self.model,
+                        pamset["Index"],
+                        self.scen,
+                        "World",
+                        variable,
+                        unit,
+                    ]
+                )
+                year_rows.append(tuple(years))
+                if (
+                    type(timeseries) is np.ndarray
+                    and timeseries.ndim == 1
+                    and timeseries.dtype == np.dtype("float64")
+                ):
+                    value_rows.append(timeseries.copy())
+                elif isinstance(timeseries, pd.Series) and timeseries.dtype == np.dtype(
+                    "float64"
+                ):
+                    value_rows.append(timeseries.to_numpy(copy=True))
+                else:
+                    value_rows.append(list(timeseries))
+
+        if not metadata_rows:
+            raise ValueError("No objects to concatenate")
+
+        metadata_columns = [
+            "climate_model",
+            "model",
+            "run_id",
+            "scenario",
+            "region",
+            "variable",
+            "unit",
+        ]
+        first_years = year_rows[0]
+        if (
+            all(
+                all(isinstance(year, (int, np.integer)) for year in years)
+                and years == first_years
+                for years in year_rows
+            )
+            and all(
+                isinstance(values, np.ndarray)
+                and values.dtype == np.dtype("float64")
+                and len(values) == len(first_years)
+                for values in value_rows
+            )
+        ):
+            metadata = pd.DataFrame(
+                metadata_rows, columns=metadata_columns, dtype=object
+            )
+            values = pd.DataFrame(np.stack(value_rows), columns=first_years)
+            return pd.concat([metadata, values], axis=1)
+
+        runs = []
+        for metadata, years, values in zip(metadata_rows, year_rows, value_rows):
+            runs.append(
+                pd.Series(
+                    data=metadata + list(values),
+                    index=metadata_columns + list(years),
+                )
+            )
         return pd.concat(runs, axis=1).transpose()
