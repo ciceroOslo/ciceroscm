@@ -17,6 +17,9 @@ The changes listed in this file are categorised as follows:
 [Unreleased]
 ---------------------------
 
+### Fixed
+- Corrected calculation of volcanic forcing in two_layer ocean (avoid double counting).
+
 
 [Version 2.1.5]
 ---------------------------
