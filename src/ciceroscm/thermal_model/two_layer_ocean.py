@@ -154,7 +154,7 @@ class TwoLayerOceanModel(
         self.set_feedback_gregory(
             w_aero
         )  # Update feedback based on current aerosol forcing
-        forc = (forc_nh + forc_sh) / 2 + np.mean(fn_volc + fs_volc)
+        forc = (forc_nh + forc_sh) / 2 + np.mean(fn_volc + fs_volc) / 2
 
         # Fast layer temperature change
         dtemp_fast = (
